@@ -868,14 +868,3 @@ def handle(case: dict[str, Any], tools, model) -> dict[str, Any]:
         "Please share your order number or what you need."
     )
     return {"reply": _clip(draft)}
-
-
-
-Hello team, can please check these declines
-wxtT9gKvHJpDmnv6Qu1H - unknown - EUR
-
-GBP
-NWamDGoFDvF0RVGFGWx9 - unknown (code: 13)
-oeRXFgR0sdqv1lUdtUAq - ENDPOINT_ID_NOT_SPECIFIED
-zuxwD7uJT4ZSwqEg8ryL - ENDPOINT_ID_NOT_SPECIFIED
-gRvklWSlBDDfNin75tBm - ENDPOINT_ID_NOT_SPECIFIED (code: 4)
