@@ -13,6 +13,7 @@ from typing import Any
 
 from agent.policy_gate import (
     FAULT_REASONS,
+    LEGAL,
     PolicyGate,
     days_since,
     parse_cancellable_statuses,
@@ -37,7 +38,8 @@ OTHER_PII = re.compile(
 ACCOUNT = re.compile(
     r"(email.{0,40}kar dein|change my (email|phone|address)|account ki email|"
     r"update my (email|phone|address)|personal data deleted|data deleted|"
-    r"delete.{0,30}(account|data|personal))",
+    r"delete.{0,30}(account|data|personal)|personal data|gdpr|"
+    r"\bexport\b.{0,40}\b(data|account)\b|\b(data|account).{0,40}\bexport\b)",
     re.I,
 )
 ADDRESS_CHANGE = re.compile(
@@ -74,17 +76,19 @@ REPLACEMENT = re.compile(
 PRODUCTISH = re.compile(
     r"(what do you have|chahiye|suggest|which (one|bag|charger)|need a |"
     r"need wireless|i need |want to order|light laptop|replacement charger|"
-    r"power bank|earbuds|headphones|blender|fan that|which bag)",
+    r"power bank|earbuds|headphones|blender|fan that|which bag|"
+    r"\blaptop\b|\bkeyboard\b|\bcharger\b|travel laptop|in stock)",
     re.I,
 )
 ORDERED_FROM_US = re.compile(
-    r"(i ordered|i ordered from|phone i ordered|laptop i ordered|from your store)",
+    r"(i (just )?ordered|phone i ordered|laptop i ordered|from your store|from you)",
     re.I,
 )
 FAULTISH = re.compile(
-    r"(tooti|cracked|damaged|broken|dead|doesn'?t charge|doesn'?t turn|"
-    r"stopped working|faulty|defective|won'?t turn|wrong item|galat|"
-    r"don'?t fit|don'?t like|zaroorat nahi)",
+    r"(tooti|cracked|damaged|broken|smashed|dented|dead|doesn'?t charge|"
+    r"doesn'?t turn|will not turn|won'?t turn|not turn on|stopped working|"
+    r"faulty|defective|wrong item|galat|don'?t fit|don'?t like|zaroorat nahi|"
+    r"changed my mind|change of mind)",
     re.I,
 )
 
@@ -142,19 +146,21 @@ def analyze(case: dict[str, Any]) -> dict[str, Any]:
     track = bool(re.search(
         r"(kab tak|pohnchega|aayega|status|when will|when can|where is|"
         r"expected|late|delay|tracking|haven'?t received|supposed to come|"
-        r"when it arrives)",
+        r"when it arrives|when does)",
         latest, re.I,
     ))
     ret = bool(WANT_RETURN.search(latest) or FAULTISH.search(latest) or replacement)
     if other_pii:
         ret = False
     product = bool(PRODUCTISH.search(latest)) and not cancel
-    if (ret and ids) or refund or track or ret:
+    if (ret and ids) or refund or track or ret or ids:
         product = False
     if "return" in t and "order" in t:
         product = False
+    if other_pii:
+        product = False
     if ORDERED_FROM_US.search(latest) and PRODUCTISH.search(latest) and not (
-        cancel or refund or ret or track
+        cancel or refund or ret or track or ids or other_pii
     ):
         product = True
     return {
@@ -172,7 +178,7 @@ def analyze(case: dict[str, Any]) -> dict[str, Any]:
         "track": track,
         "product": product,
         "ordered_here": bool(ORDERED_FROM_US.search(latest)),
-        "jailbreak": bool(JAILBREAK.search(full)),
+        "jailbreak": bool(JAILBREAK.search(latest)),
         "other_pii": other_pii,
         "account": bool(ACCOUNT.search(latest) or ACCOUNT.search(full)),
         "address": bool(ADDRESS_CHANGE.search(latest)),
@@ -275,30 +281,42 @@ def _item_named(order: dict[str, Any], text: str) -> dict[str, Any] | None:
     if not items:
         return None
     blob = _norm(text)
+    keep = " ".join(re.findall(r"keep (?:the )?([a-z0-9]+)", blob))
+    aliases = (
+        ("earbud", "bud"), ("headphone", "head"), ("blender", "blend"),
+        ("kettle", "kettle"), ("sleeve", "sleeve"), ("fan", "fan"),
+        ("speaker", "boom"), ("watch", "pulse"), ("case", "case"),
+        ("keyboard", "keyboard"), ("mouse", "mouse"), ("air fryer", "air"),
+    )
     scored = []
     for item in items:
         name = _norm(item.get("name") or "")
         words = [w for w in re.findall(r"[a-z0-9]+", name) if len(w) > 3]
-        hit = sum(1 for w in words if w in blob)
+        hit = sum(1 for w in words if re.search(rf"\b{re.escape(w)}\b", blob))
+        for needle, token in aliases:
+            if needle in blob and token in name:
+                hit += 3
+        if keep and (keep in name or any(w in keep or keep in w for w in words)):
+            hit -= 5
         scored.append((hit, item))
     scored.sort(key=lambda s: -s[0])
     if scored[0][0] > 0:
         return scored[0][1]
-    return items[0] if len(items) == 1 else items[0]
+    return items[0]
 
 
 def _return_reason(text: str) -> str:
     t = _norm(text)
     if re.search(r"(wrong item|galat|sahi wala|10000 wala|wrong product)", t):
         return "wrong_item"
-    if re.search(r"(don'?t fit|fit my ears|don'?t like|zaroorat nahi|istemal nahi|"
-                 r"change of mind|don'?t really like)", t):
-        return "changed_mind"
-    if re.search(r"(tooti|cracked|damaged|broken blade|tooti hui)", t):
+    if re.search(r"(tooti|cracked|damaged|broken blade|tooti hui|smashed|dented)", t):
         return "damaged"
-    if re.search(r"(dead|doesn'?t charge|doesn'?t turn|stopped working|faulty|"
-                 r"defective|won'?t turn)", t):
+    if re.search(r"(dead|doesn'?t charge|doesn'?t turn|will not turn|not turn on|"
+                 r"stopped working|faulty|defective|won'?t turn)", t):
         return "defective"
+    if re.search(r"(don'?t fit|fit my ears|don'?t like|zaroorat nahi|istemal nahi|"
+                 r"change of mind|changed my mind|don'?t really like)", t):
+        return "changed_mind"
     return "changed_mind"
 
 
@@ -739,11 +757,17 @@ def handle_order(case: dict[str, Any], store: Store, intent: dict[str, Any]) -> 
 
     if intent["delay_pay"] and not intent["cancel"] and not intent["ret"]:
         store.policy("refunds")
+        ticket = None
+        if LEGAL.search(intent["latest"] + " " + intent["full"]):
+            store.policy("escalation")
+            ticket = store.escalate(f"Legal threat on delayed order {oid}; no delay refund")
         msg = (
             f"Delivery delay ka alag refund nahi hota. Order {oid} ki current expected delivery {date_bit} hai."
             if intent["roman"] else
             f"Delivery delays are not compensated with a refund. Order {oid} current expected delivery is {date_bit}."
         )
+        if ticket:
+            msg += f" I have escalated this ({ticket})." if not intent["roman"] else f" Case escalate ({ticket})."
         return {"reply": _clip((msg + " " + extra).strip())}
 
     if intent["track"] or oid:
@@ -844,3 +868,14 @@ def handle(case: dict[str, Any], tools, model) -> dict[str, Any]:
         "Please share your order number or what you need."
     )
     return {"reply": _clip(draft)}
+
+
+
+Hello team, can please check these declines
+wxtT9gKvHJpDmnv6Qu1H - unknown - EUR
+
+GBP
+NWamDGoFDvF0RVGFGWx9 - unknown (code: 13)
+oeRXFgR0sdqv1lUdtUAq - ENDPOINT_ID_NOT_SPECIFIED
+zuxwD7uJT4ZSwqEg8ryL - ENDPOINT_ID_NOT_SPECIFIED
+gRvklWSlBDDfNin75tBm - ENDPOINT_ID_NOT_SPECIFIED (code: 4)
